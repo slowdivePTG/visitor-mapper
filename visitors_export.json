@@ -1,5 +1,194 @@
 [
   {
+    "latitude": 43.709,
+    "longitude": -79.4057,
+    "city": "Toronto",
+    "country": "Canada",
+    "timestamp": "2026-11-29 23:59:07.678802"
+  },
+  {
+    "latitude": -3.717,
+    "longitude": -38.5287,
+    "city": "Fortaleza",
+    "country": "Brazil",
+    "timestamp": "2026-11-29 14:53:20.491393"
+  },
+  {
+    "latitude": 40.4153,
+    "longitude": -3.694,
+    "city": "Madrid",
+    "country": "Spain",
+    "timestamp": "2026-11-29 12:48:41.654657"
+  },
+  {
+    "latitude": 49.8396,
+    "longitude": 24.0297,
+    "city": "Lviv",
+    "country": "Ukraine",
+    "timestamp": "2026-11-28 09:33:28.852408"
+  },
+  {
+    "latitude": 48.8847,
+    "longitude": 2.23964,
+    "city": "Puteaux",
+    "country": "France",
+    "timestamp": "2026-11-28 00:38:03.066654"
+  },
+  {
+    "latitude": 50.9776,
+    "longitude": 11.031,
+    "city": "Erfurt",
+    "country": "Germany",
+    "timestamp": "2026-11-27 10:32:18.967870"
+  },
+  {
+    "latitude": 1.35208,
+    "longitude": 103.82,
+    "city": "Singapore",
+    "country": "Singapore",
+    "timestamp": "2026-11-26 05:38:32.086926"
+  },
+  {
+    "latitude": 43.041,
+    "longitude": -76.1489,
+    "city": "Syracuse",
+    "country": "United States",
+    "timestamp": "2026-11-25 04:30:37.093167"
+  },
+  {
+    "latitude": 40.3228,
+    "longitude": -86.8881,
+    "city": "Lafayette",
+    "country": "United States",
+    "timestamp": "2026-11-24 14:25:20.055178"
+  },
+  {
+    "latitude": 47.6061,
+    "longitude": -122.333,
+    "city": "Seattle",
+    "country": "United States",
+    "timestamp": "2026-11-22 09:05:00.021217"
+  },
+  {
+    "latitude": 40.4442,
+    "longitude": -79.9557,
+    "city": "Pittsburgh",
+    "country": "United States",
+    "timestamp": "2026-11-20 22:07:37.802152"
+  },
+  {
+    "latitude": 51.7344,
+    "longitude": -1.333,
+    "city": "Oxford",
+    "country": "United Kingdom",
+    "timestamp": "2026-11-20 11:11:00.791724"
+  },
+  {
+    "latitude": 52.9687,
+    "longitude": -1.0889,
+    "city": "Nottingham",
+    "country": "United Kingdom",
+    "timestamp": "2026-11-20 11:11:00.521745"
+  },
+  {
+    "latitude": 40.7664,
+    "longitude": -111.8392,
+    "city": "Salt Lake City",
+    "country": "United States",
+    "timestamp": "2026-11-19 19:03:16.039478"
+  },
+  {
+    "latitude": 35.0231,
+    "longitude": 135.752,
+    "city": "Kyoto",
+    "country": "Japan",
+    "timestamp": "2026-11-14 22:05:33.503325"
+  },
+  {
+    "latitude": 51.7476,
+    "longitude": -1.2484,
+    "city": "Oxford",
+    "country": "United Kingdom",
+    "timestamp": "2026-11-13 16:18:51.344755"
+  },
+  {
+    "latitude": 40.847,
+    "longitude": -73.8616,
+    "city": "The Bronx",
+    "country": "United States",
+    "timestamp": "2026-11-11 01:16:49.766386"
+  },
+  {
+    "latitude": 47.5,
+    "longitude": 19.0412,
+    "city": "Budapest",
+    "country": "Hungary",
+    "timestamp": "2026-11-10 14:46:23.398313"
+  },
+  {
+    "latitude": 47.5,
+    "longitude": 19.0412,
+    "city": "Budapest",
+    "country": "Hungary",
+    "timestamp": "2026-11-10 07:37:08.611979"
+  },
+  {
+    "latitude": 41.7697,
+    "longitude": -87.6985,
+    "city": "Chicago",
+    "country": "United States",
+    "timestamp": "2026-11-05 05:54:50.127789"
+  },
+  {
+    "latitude": 60.2443,
+    "longitude": 24.8763,
+    "city": "Helsinki",
+    "country": "Finland",
+    "timestamp": "2026-11-04 20:54:00.793061"
+  },
+  {
+    "latitude": 47.6137,
+    "longitude": -122.3104,
+    "city": "Seattle",
+    "country": "United States",
+    "timestamp": "2026-11-04 05:46:46.578072"
+  },
+  {
+    "latitude": 33.3789,
+    "longitude": -112.026,
+    "city": "Phoenix",
+    "country": "United States",
+    "timestamp": "2026-11-03 22:04:49.530551"
+  },
+  {
+    "latitude": 44.5928,
+    "longitude": -123.2746,
+    "city": "Corvallis",
+    "country": "United States",
+    "timestamp": "2026-11-03 18:55:03.636239"
+  },
+  {
+    "latitude": 53.7189,
+    "longitude": -6.34778,
+    "city": "Drogheda",
+    "country": "Ireland",
+    "timestamp": "2026-11-03 17:38:56.942032"
+  },
+  {
+    "latitude": 37.0009,
+    "longitude": -122.061,
+    "city": "Santa Cruz",
+    "country": "United States",
+    "timestamp": "2026-11-02 20:03:15.415969"
+  },
+  {
+    "latitude": 31.2222,
+    "longitude": 121.4581,
+    "city": "Shanghai",
+    "country": "China",
+    "timestamp": "2026-11-02 12:15:30.865345"
+  },
+  {
     "latitude": 42.5063,
     "longitude": 1.52184,
     "city": "Andorra la Vella",
