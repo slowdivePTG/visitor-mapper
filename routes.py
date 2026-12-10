@@ -4,7 +4,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 
 from database import get_db_connection, execute as db_execute
-from services import get_client_ip, fetch_geolocation, is_filtered_ip, is_bot_ip, is_bot_ua, is_bot_webdriver
+from services import get_client_ip, fetch_geolocation, is_filtered_ip, is_bot_ip, is_bot_ua, is_bot_webdriver, is_local_origin
 from map_render import generate_globe_map
 
 router = APIRouter()
@@ -12,6 +12,11 @@ router = APIRouter()
 # 3. The Tracking Endpoint
 @router.get("/api/track")
 async def track_visitor(request: Request):
+    # A local preview is never a visitor: the browser calls us over the public
+    # internet, so the client address is the developer's public IP.
+    if is_local_origin(request):
+        return JSONResponse({"status": "ignored", "message": "Local preview origin ignored"})
+
     ip_address = get_client_ip(request)
     
     # Avoid tracking local dev IPs

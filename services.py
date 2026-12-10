@@ -1,5 +1,6 @@
 import ipaddress
 import os
+from urllib.parse import urlsplit
 
 import httpx
 from fastapi import Request
@@ -138,6 +139,32 @@ def is_filtered_ip(ip_address: str) -> bool:
 def is_bot_webdriver(webdriver_val: str | None) -> bool:
     """Check if the client-side navigator.webdriver signal indicates automation."""
     return webdriver_val == "1"
+
+LOCAL_ORIGIN_HOSTNAMES = {"localhost", "0.0.0.0"}
+
+def is_local_origin(request: Request) -> bool:
+    """Check if the page that issued the request is a local preview.
+
+    A developer browsing the site on localhost still reaches this API over the
+    public internet, so `get_client_ip` reports their public address and cannot
+    identify them. The page origin can.
+    """
+    for header in ("origin", "referer"):
+        value = request.headers.get(header)
+        if not value:
+            continue
+
+        hostname = (urlsplit(value).hostname or "").lower()
+        if hostname in LOCAL_ORIGIN_HOSTNAMES:
+            return True
+
+        try:
+            if ipaddress.ip_address(hostname).is_loopback:
+                return True
+        except ValueError:
+            pass
+
+    return False
 
 def get_client_ip(request: Request) -> str:
     """Extract the real IP address, prioritizing proxy headers."""

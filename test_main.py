@@ -278,3 +278,70 @@ def test_map_generation():
     assert response.status_code == 200
     assert response.headers["content-type"].startswith("text/html")
     assert "San Francisco" in response.text
+
+@patch("httpx.AsyncClient.get")
+def test_local_preview_origin_ignored(mock_get):
+    for origin in ("http://127.0.0.1:4000", "http://localhost:4000", "http://[::1]:4000"):
+        response = client.get(
+            "/api/track",
+            headers={
+                "Origin": origin,
+                "X-Forwarded-For": "8.8.8.8",
+                "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36",
+            },
+        )
+
+        assert response.status_code == 200
+        assert response.json() == {"status": "ignored", "message": "Local preview origin ignored"}
+
+    mock_get.assert_not_called()
+
+    with sqlite3.connect(database.DB_FILE) as conn:
+        assert conn.execute("SELECT * FROM visitors").fetchall() == []
+
+@patch("httpx.AsyncClient.get")
+def test_local_preview_referer_ignored(mock_get):
+    response = client.get(
+        "/api/track",
+        headers={
+            "Referer": "http://127.0.0.1:4000/research/",
+            "X-Forwarded-For": "8.8.8.8",
+            "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36",
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.json() == {"status": "ignored", "message": "Local preview origin ignored"}
+    mock_get.assert_not_called()
+
+@patch("httpx.AsyncClient.get")
+def test_public_origin_still_tracked(mock_get):
+    mock_response = AsyncMock()
+    mock_response.json = lambda: {
+        "status": "success",
+        "lat": 37.7749,
+        "lon": -122.4194,
+        "city": "San Francisco",
+        "country": "United States",
+        "isp": "Comcast Cable Communications",
+        "org": "Comcast Cable Communications",
+        "as": "AS7922 Comcast Cable Communications, LLC"
+    }
+    mock_response.raise_for_status = lambda: None
+    mock_get.return_value = mock_response
+
+    response = client.get(
+        "/api/track",
+        headers={
+            "Origin": "https://slowdiveptg.github.io",
+            "X-Forwarded-For": "8.8.8.8",
+            "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36",
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.json() == {"status": "success"}
+
+    with sqlite3.connect(database.DB_FILE) as conn:
+        assert len(conn.execute("SELECT * FROM visitors").fetchall()) == 1
+
