@@ -233,21 +233,21 @@ var themes = {{
         stop3: [0.96, 0.88, 0.86],
         tooltipBg: "#6c7086",
         tooltipText: "#11111b",
-        currentDot: "#f5e0dc",
-        currentDotRgba: "245, 224, 220",
+        currentDot: "#89b4fa",
+        currentDotRgba: "137, 180, 250",
     }},
     light: {{
         bg: "rgba(230, 233, 239, 0)",
         ocean: "#eff1f5",
         atmosphere: "#ccd0da",
         emptyLand: "#ccd0da",
-        stop1: [0.64, 0.60, 0.69],
-        stop2: [0.46, 0.42, 0.53],
-        stop3: [0.34, 0.29, 0.41],
+        stop1: [0.82, 0.58, 0.50],
+        stop2: [0.55, 0.42, 0.64],
+        stop3: [0.40, 0.27, 0.56],
         tooltipBg: "#9ca0b0",
         tooltipText: "#e6e9ef",
-        currentDot: "#f2c94c",
-        currentDotRgba: "242, 201, 76",
+        currentDot: "#1e66f5",
+        currentDotRgba: "30, 102, 245",
     }}
 }};
 
