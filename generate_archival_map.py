@@ -84,7 +84,7 @@ def fetch_live_records():
         cursor = conn.cursor()
         cursor.execute(
             "SELECT latitude, longitude, city, country, timestamp "
-            "FROM visitors ORDER BY timestamp DESC"
+            "FROM visitors ORDER BY timestamp DESC, id DESC"
         )
         rows = cursor.fetchall()
     finally:

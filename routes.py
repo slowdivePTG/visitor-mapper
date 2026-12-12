@@ -114,7 +114,7 @@ async def get_map():
     conn = get_db_connection()
     try:
         cursor = conn.cursor()
-        cursor.execute("SELECT latitude, longitude, city, country, timestamp FROM visitors ORDER BY timestamp DESC")
+        cursor.execute("SELECT latitude, longitude, city, country, timestamp FROM visitors ORDER BY timestamp DESC, id DESC")
         records = cursor.fetchall()
     finally:
         conn.close()
