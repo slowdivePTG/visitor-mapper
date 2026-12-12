@@ -36,3 +36,6 @@ Thumbs.db
 *.egg-info/
 build/
 dist/
+
+# Local-only data export (never commit; contains per-visit timestamps)
+visitors_export.json
