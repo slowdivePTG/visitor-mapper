@@ -161,9 +161,19 @@ def _build_html(point_cloud, current_data):
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Visitor Map</title>
+<script>
+var _themeMode = new URLSearchParams(window.location.search).get("theme");
+_themeMode = _themeMode === "light" || _themeMode === "dark"
+    ? _themeMode
+    : (window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+document.documentElement.style.setProperty("--page-bg", _themeMode === "dark" ? "#1e1e2e" : "#eff1f5");
+document.documentElement.style.colorScheme = _themeMode;
+</script>
 <style>
 * {{ margin: 0; padding: 0; box-sizing: border-box; }}
-body {{ background: transparent; overflow: hidden; }}
+:root {{ color-scheme: dark; --page-bg: #1e1e2e; }}
+@media (prefers-color-scheme: light) {{ :root {{ color-scheme: light; --page-bg: #eff1f5; }} }}
+html, body {{ background: var(--page-bg); overflow: hidden; }}
 #globeViz {{ width: 100vw; height: 100vh; }}
 .pulsing-dot {{
     background-color: var(--current-dot);
@@ -222,8 +232,10 @@ var pointCloud = {pc_json};
 var currentData = {cv_json};
 
 // ---------- Catppuccin themes (same palette as citation_map) ----------
+// pageBg matches the website's --color-bg so the transparent globe blends in.
 var themes = {{
     dark: {{
+        pageBg: "#1e1e2e",
         bg: "rgba(30, 30, 46, 0)",
         ocean: "#1e1e2e",
         atmosphere: "#585b70",
@@ -237,6 +249,7 @@ var themes = {{
         currentDotRgba: "137, 180, 250",
     }},
     light: {{
+        pageBg: "#eff1f5",
         bg: "rgba(230, 233, 239, 0)",
         ocean: "#eff1f5",
         atmosphere: "#ccd0da",
@@ -398,6 +411,8 @@ function setTheme(mode) {{
         var t = themes[mode] || themes.dark;
         currentTheme = t;
 
+        document.documentElement.style.setProperty("--page-bg", t.pageBg);
+        document.documentElement.style.colorScheme = t === themes.dark ? "dark" : "light";
         document.documentElement.style.setProperty("--current-dot", t.currentDot);
         document.documentElement.style.setProperty("--current-dot-rgba", t.currentDotRgba);
         document.documentElement.style.setProperty("--tooltip-bg", t.tooltipBg);
