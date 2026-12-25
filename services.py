@@ -1,3 +1,4 @@
+import hashlib
 import ipaddress
 import os
 from urllib.parse import urlsplit
@@ -6,6 +7,8 @@ import httpx
 from fastapi import Request
 
 FILTERED_IP_NETWORKS_ENV = "FILTERED_IP_NETWORKS"
+VISITOR_ALLOWLIST_NETWORKS_ENV = "VISITOR_ALLOWLIST_NETWORKS"
+TRUSTED_PROXY_HOPS_ENV = "TRUSTED_PROXY_HOPS"
 
 BUILT_IN_FILTERED_IP_NETWORKS = [
     ipaddress.ip_network("205.169.39.0/24"),
@@ -33,7 +36,7 @@ BOT_ISPS = [
     "amazon", "aws", "microsoft", "azure", "digitalocean", 
     "hetzner", "linode", "ovh", "cloudflare", "fastly", "akamai", 
     "alibaba", "tencent", "oracle", "hostinger", "datacamp", "choopa",
-    "google cloud", "datacenter", "hosting", "server",
+    "google cloud", "datacenter", "data center", "hosting", "server",
     "facebook", "instagram", "meta"
 ]
 
@@ -62,6 +65,16 @@ BOT_UA_SUBSTRINGS = [
     " bot", "crawler", "spider", "scraper", "scan",
     "masscan", "nmap", "zgrab", "headlesschrome",
 ]
+
+# A browser identity is quarantined only after it is seen rotating through a
+# large number of independent networks. A single visit (or several visits from
+# an office/campus network) must never be enough.
+FINGERPRINT_WINDOW_DAYS = 14
+FINGERPRINT_BLOCK_DAYS = 30
+FINGERPRINT_MIN_IPS = 20
+FINGERPRINT_MIN_COUNTRIES = 10
+FINGERPRINT_MIN_PREFIXES = 15
+
 
 def is_bot_ua(user_agent: str) -> bool:
     """Check if the User-Agent indicates a bot or automated tool."""
@@ -108,7 +121,95 @@ def is_bot_ip(geo_data: dict) -> bool:
 
     return False
 
-def _parse_filtered_ip_networks(raw_networks: str):
+
+def get_network_block_reason(geo_data: dict) -> str | None:
+    """Return the first network-level reason to ignore a visit, if any.
+
+    ip-api's ``hosting`` and ``proxy`` flags are authoritative when present.
+    The keyword check remains as a fallback for responses which do not carry
+    those flags (and for older callbacks/tests).
+    """
+    if geo_data.get("hosting") is True:
+        return "hosting"
+    if geo_data.get("proxy") is True:
+        return "proxy"
+    if is_bot_ip(geo_data):
+        return "hosting_provider"
+    return None
+
+
+def make_visit_fingerprint(
+    user_agent: str | None,
+    screen_width: int | None,
+    screen_height: int | None,
+    language: str | None,
+    page_url: str | None,
+) -> str | None:
+    """Hash the browser identity used for the rotating-fingerprint rule.
+
+    All five fields are server-observed request data. Missing values make the
+    fingerprint ineligible: importantly, the many legacy rows without a
+    user agent must not all collapse into one giant "unknown" cluster.
+    """
+    if not user_agent or not language or not page_url:
+        return None
+    if not isinstance(screen_width, int) or not isinstance(screen_height, int):
+        return None
+    if screen_width <= 0 or screen_height <= 0:
+        return None
+
+    normalized = "\x1f".join(
+        (
+            "v1",
+            user_agent.strip(),
+            str(screen_width),
+            str(screen_height),
+            language.strip().lower(),
+            page_url.strip(),
+        )
+    )
+    return hashlib.sha256(normalized.encode("utf-8")).hexdigest()
+
+
+def network_prefix(ip_address: str) -> str | None:
+    """Return a coarse network key: /24 for IPv4 and /64 for IPv6."""
+    try:
+        parsed = ipaddress.ip_address(ip_address)
+    except ValueError:
+        return None
+
+    prefix_length = 24 if parsed.version == 4 else 64
+    return str(ipaddress.ip_network(f"{parsed}/{prefix_length}", strict=False))
+
+
+def fingerprint_rotation_counts(observations) -> tuple[int, int, int]:
+    """Count distinct IPs, countries and prefixes for one fingerprint."""
+    ips = set()
+    countries = set()
+    prefixes = set()
+    for observation in observations:
+        ip_address, country = observation
+        if ip_address:
+            ips.add(ip_address)
+            prefix = network_prefix(ip_address)
+            if prefix:
+                prefixes.add(prefix)
+        if country and country.strip():
+            countries.add(country.strip().lower())
+    return len(ips), len(countries), len(prefixes)
+
+
+def fingerprint_is_rotating(observations) -> bool:
+    """Whether one fingerprint spans enough independent networks to quarantine."""
+    ips, countries, prefixes = fingerprint_rotation_counts(observations)
+    return (
+        ips >= FINGERPRINT_MIN_IPS
+        and countries >= FINGERPRINT_MIN_COUNTRIES
+        and prefixes >= FINGERPRINT_MIN_PREFIXES
+    )
+
+
+def _parse_ip_networks(raw_networks: str, env_name: str):
     networks = []
     for raw_network in raw_networks.split(","):
         network = raw_network.strip()
@@ -118,9 +219,14 @@ def _parse_filtered_ip_networks(raw_networks: str):
         try:
             networks.append(ipaddress.ip_network(network, strict=False))
         except ValueError as exc:
-            raise ValueError(f"{FILTERED_IP_NETWORKS_ENV} contains an invalid IP network") from exc
+            raise ValueError(f"{env_name} contains an invalid IP network") from exc
 
     return networks
+
+
+def _parse_filtered_ip_networks(raw_networks: str):
+    return _parse_ip_networks(raw_networks, FILTERED_IP_NETWORKS_ENV)
+
 
 def get_filtered_ip_networks():
     """Return built-in and private IP networks to ignore."""
@@ -135,6 +241,21 @@ def is_filtered_ip(ip_address: str) -> bool:
         return True
 
     return any(parsed_ip in network for network in get_filtered_ip_networks())
+
+
+def is_visitor_allowlisted(ip_address: str) -> bool:
+    """Return whether an IP may bypass only the hosting/proxy network rule."""
+    try:
+        parsed_ip = ipaddress.ip_address(ip_address)
+    except ValueError:
+        return False
+
+    networks = _parse_ip_networks(
+        os.getenv(VISITOR_ALLOWLIST_NETWORKS_ENV, ""),
+        VISITOR_ALLOWLIST_NETWORKS_ENV,
+    )
+    return any(parsed_ip in network for network in networks)
+
 
 def is_bot_webdriver(webdriver_val: str | None) -> bool:
     """Check if the client-side navigator.webdriver signal indicates automation."""
@@ -167,17 +288,42 @@ def is_local_origin(request: Request) -> bool:
     return False
 
 def get_client_ip(request: Request) -> str:
-    """Extract the real IP address, prioritizing proxy headers."""
-    if "cf-connecting-ip" in request.headers:
-        return request.headers["cf-connecting-ip"]
-    elif "x-forwarded-for" in request.headers:
-        # X-Forwarded-For can contain a list of IPs; the first one is the client
-        return request.headers["x-forwarded-for"].split(",")[0].strip()
+    """Extract the client IP without trusting caller-supplied header hops.
+
+    Production runs behind a fixed number of reverse proxies. Read the address
+    that the outermost trusted proxy appended (from the right), not the
+    leftmost X-Forwarded-For value, which a caller can invent. Set
+    TRUSTED_PROXY_HOPS=0 when the app is reached directly.
+    """
+    try:
+        trusted_hops = int(os.getenv(TRUSTED_PROXY_HOPS_ENV, "1"))
+    except ValueError:
+        trusted_hops = 1
+
+    if trusted_hops > 0:
+        forwarded_for = request.headers.get("x-forwarded-for", "")
+        forwarded = [part.strip() for part in forwarded_for.split(",") if part.strip()]
+        if forwarded:
+            if len(forwarded) < trusted_hops:
+                return ""
+            return forwarded[-trusted_hops]
+
     return request.client.host if request.client else "127.0.0.1"
 
 async def fetch_geolocation(ip_address: str):
     """Fetch geolocation data for an IP address using ip-api.com."""
+    # The free endpoint omits hosting/proxy unless they are requested
+    # explicitly; those flags are the primary network-classification signal.
+    fields = ",".join(
+        (
+            "status", "message", "query", "country", "regionName", "city",
+            "lat", "lon", "timezone", "isp", "org", "as",
+            "hosting", "proxy", "mobile",
+        )
+    )
     async with httpx.AsyncClient(trust_env=False) as client:
-        response = await client.get(f"http://ip-api.com/json/{ip_address}")
+        response = await client.get(
+            f"http://ip-api.com/json/{ip_address}", params={"fields": fields}
+        )
         response.raise_for_status()
         return response.json()

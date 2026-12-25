@@ -1,4 +1,5 @@
 import json
+import math
 import os
 from datetime import datetime, timezone, timedelta
 
@@ -25,6 +26,21 @@ _STYLE_PATH = os.path.join(
 )
 with open(_STYLE_PATH) as _f:
     _STYLE_CONFIG = json.load(_f)
+
+
+# Geolocated coordinates for one city jitter by a few km. Same-named cities
+# can be hundreds of km apart, so visits are clustered before sharing a
+# location: a record only joins an existing cluster when it is this close.
+_CITY_CLUSTER_RADIUS_KM = 100.0
+
+
+def _distance_km(lat1, lon1, lat2, lon2):
+    lat1, lon1, lat2, lon2 = map(math.radians, (lat1, lon1, lat2, lon2))
+    dlat = lat2 - lat1
+    dlon = lon2 - lon1
+    a = (math.sin(dlat / 2) ** 2
+         + math.cos(lat1) * math.cos(lat2) * math.sin(dlon / 2) ** 2)
+    return 6371.0 * 2 * math.asin(min(1.0, math.sqrt(a)))
 
 
 def _get_land_skeleton():
@@ -81,6 +97,7 @@ def generate_globe_map(records, show_current=True):
     if records:
         grouped = {}
         active_keys = set()
+        city_clusters = {}
         
         # cutoff time for "current visitor" (last 6 hours)
         cutoff_time = datetime.now(timezone.utc) - timedelta(hours=6)
@@ -88,9 +105,24 @@ def generate_globe_map(records, show_current=True):
         for lat, lon, city, country, _ts in records:
             if lat is None or lon is None:
                 continue
+            lat, lon = float(lat), float(lon)
             c_name = city if city else "Unknown City"
             c_country = country if country else ""
-            key = (c_name, c_country)
+
+            # A city name alone is ambiguous (Pasadena, CA vs Pasadena, TX).
+            # Keep nearby records for that name together, but start a new
+            # group when a record is far from every existing cluster.
+            city_key = (c_name, c_country)
+            anchors = city_clusters.setdefault(city_key, [])
+            cluster_index = None
+            for i, (anchor_lat, anchor_lon) in enumerate(anchors):
+                if _distance_km(lat, lon, anchor_lat, anchor_lon) <= _CITY_CLUSTER_RADIUS_KM:
+                    cluster_index = i
+                    break
+            if cluster_index is None:
+                cluster_index = len(anchors)
+                anchors.append((lat, lon))
+            key = (c_name, c_country, cluster_index)
 
             # Ensure we can compare naive and aware datetimes if needed
             if isinstance(_ts, str):
@@ -107,8 +139,16 @@ def generate_globe_map(records, show_current=True):
                 active_keys.add(key)
 
             if key not in grouped:
-                grouped[key] = {"lat": lat, "lng": lon, "count": 0}
+                grouped[key] = {"lat": lat, "lng": lon, "count": 0, "coords": []}
             grouped[key]["count"] += 1
+            grouped[key]["coords"].append((lat, lon))
+
+        for data in grouped.values():
+            # Use the median coordinate of the whole cluster. Anchoring on
+            # the newest record makes a city hop between land cells whenever
+            # a new visit lands just across a cell boundary (e.g. Oxford).
+            data["lat"] = float(np.median([p[0] for p in data["coords"]]))
+            data["lng"] = float(np.median([p[1] for p in data["coords"]]))
 
         for key, data in grouped.items():
             lat_r = np.radians(data["lat"])
@@ -259,8 +299,8 @@ var themes = {{
         stop3: [0.40, 0.27, 0.56],
         tooltipBg: "#9ca0b0",
         tooltipText: "#e6e9ef",
-        currentDot: "#1e66f5",
-        currentDotRgba: "30, 102, 245",
+        currentDot: "#5978cf",
+        currentDotRgba: "89, 120, 207",
     }}
 }};
 

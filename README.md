@@ -14,7 +14,7 @@ To make the map permanent without paying for a persistent cloud disk, the databa
 
 - **FastAPI-powered**: Fast, async-ready API endpoints.
 - **Geolocation**: Resolves client IP addresses to geographic coordinates, city, and country.
-- **Smart Filtering**: Automatically ignores local development IPs and known bot/datacenter traffic.
+- **Smart Filtering**: Rejects declared hosting/proxy IPs and browser fingerprints that rotate through many independent networks.
 - **PostgreSQL Database**: Securely stores visitor data with timestamped entries on a permanent remote server.
 - **Interactive Map**: Generates an HTML map of all visitor locations using [Folium](https://python-visualization.github.io/folium/).
 - **Modern Tooling**: Managed with `uv` and `pyproject.toml`.
@@ -23,6 +23,29 @@ To make the map permanent without paying for a persistent cloud disk, the databa
 
 - `GET /api/track`: Captures the user's IP, fetches their geolocation, and stores it in the database. Returns a JSON status.
 - `GET /map`: Queries the database and returns an interactive HTML map visualizing all tracked visitors.
+
+## Traffic filtering
+
+`/api/track` applies the following rules before inserting a visitor:
+
+1. The client IP must come from a trusted proxy hop (`TRUSTED_PROXY_HOPS`, default `1`; set `0` for a direct connection). Only the address appended by the trusted proxy is used, not a caller-supplied leftmost `X-Forwarded-For` value.
+2. Existing local-preview, filtered-CIDR, webdriver and bot-User-Agent rules apply first.
+3. ip-api's `hosting` or `proxy` flags reject datacenter/VPN/proxy exits. The provider-keyword fallback is kept for responses without flags; `mobile` alone is not a block signal.
+4. A SHA-256 fingerprint of `(User-Agent, screen size, language, path)` is recorded for analysis, but **not used to block automatically**: the values are common enough to produce false positives. A fingerprint seen from at least 20 distinct IPs, 10 countries and 15 distinct IPv4 /24 (IPv6 /64) prefixes in a rolling 14-day window is review evidence only. Incomplete fingerprints are ignored.
+
+`VISITOR_ALLOWLIST_NETWORKS` accepts comma-separated CIDRs that bypass only step 3 (for example, your own VPN); the other early rules still apply. `FILTERED_IP_NETWORKS` remains an unconditional early filter.
+
+Suspicious fingerprint clusters are evidence for manual review, not an automatic block. While pending they are held in `visitor_review_queue` with status `pending`, outside `visitors` and `/map`; they are not deleted until explicitly decided. See `review/pending_fingerprint_summary.md` for the current review batch.
+
+Run an audit of historical rows (no changes are made without `--apply`):
+
+```bash
+python cleanup_db.py
+python cleanup_db.py --apply --backup /tmp/visitors-before-cleanup.json
+python generate_archival_map.py --live
+```
+
+`cleanup_db.py --apply` now deletes only rows with explicit hosting/proxy network evidence; a fingerprint match alone is left for review.
 
 ## Prerequisites
 

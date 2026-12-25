@@ -1,5 +1,6 @@
 import os
 import sqlite3
+import datetime
 import pytest
 from fastapi.testclient import TestClient
 from unittest.mock import patch, AsyncMock
@@ -19,6 +20,7 @@ client = TestClient(app)
 def setup_teardown_db():
     with sqlite3.connect(database.DB_FILE) as conn:
         conn.execute("DELETE FROM visitors")
+        conn.execute("DELETE FROM blocked_fingerprints")
         conn.commit()
     yield
 
@@ -345,3 +347,245 @@ def test_public_origin_still_tracked(mock_get):
     with sqlite3.connect(database.DB_FILE) as conn:
         assert len(conn.execute("SELECT * FROM visitors").fetchall()) == 1
 
+
+CHROME_146_UA = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36"
+)
+
+
+def _mock_geo(mock_get, **overrides):
+    data = {
+        "status": "success",
+        "lat": 37.7749,
+        "lon": -122.4194,
+        "city": "San Francisco",
+        "country": "United States",
+        "isp": "Comcast Cable Communications",
+        "org": "Comcast Cable Communications",
+        "as": "AS7922 Comcast Cable Communications, LLC",
+        "hosting": False,
+        "proxy": False,
+        "mobile": False,
+    }
+    data.update(overrides)
+    mock_response = AsyncMock()
+    mock_response.json = lambda: data
+    mock_response.raise_for_status = lambda: None
+    mock_get.return_value = mock_response
+
+
+def _fingerprint_request(**query):
+    params = {"sw": 1920, "sh": 1080, "lang": "en-US", "path": "/"}
+    params.update(query)
+    return client.get(
+        "/api/track?" + "&".join(f"{key}={value}" for key, value in params.items()),
+        headers={
+            "X-Forwarded-For": "45.77.99.1",
+            "User-Agent": CHROME_146_UA,
+        },
+    )
+
+
+def _seed_fingerprint_rows(count=19, days_ago=1):
+    now = datetime.datetime.now(datetime.timezone.utc)
+    countries = [
+        "France", "Germany", "Japan", "Canada", "Brazil",
+        "India", "Italy", "Spain", "Poland", "Mexico",
+    ]
+    rows = []
+    for i in range(count):
+        rows.append((
+            f"45.77.{i}.1",
+            countries[i % len(countries)],
+            now - datetime.timedelta(days=days_ago),
+        ))
+    fingerprint_hash = services.make_visit_fingerprint(
+        CHROME_146_UA, 1920, 1080, "en-US", "/"
+    )
+    with sqlite3.connect(database.DB_FILE) as conn:
+        conn.executemany(
+            """
+            INSERT INTO visitors
+                (ip_address, latitude, longitude, city, country, timestamp,
+                 user_agent, screen_width, screen_height, language, page_url,
+                 fingerprint_hash)
+            VALUES (?, 0, 0, 'Test City', ?, ?, ?, 1920, 1080, 'en-US', '/', ?)
+            """,
+            [
+                (ip, country, timestamp, CHROME_146_UA, fingerprint_hash)
+                for ip, country, timestamp in rows
+            ],
+        )
+        conn.commit()
+    return fingerprint_hash
+
+
+@patch("httpx.AsyncClient.get")
+def test_hosting_flag_blocks_ace_data_centers(mock_get):
+    _mock_geo(
+        mock_get,
+        city="Puteaux",
+        country="France",
+        isp="Ace Data Centers II",
+        org="Metronet",
+        **{"as": "AS3257 GTT Communications Inc.", "hosting": True},
+    )
+
+    response = _fingerprint_request()
+
+    assert response.json() == {"status": "ignored", "message": "Bot or data center IP ignored"}
+    with sqlite3.connect(database.DB_FILE) as conn:
+        assert conn.execute("SELECT * FROM visitors").fetchall() == []
+
+
+@patch("httpx.AsyncClient.get")
+def test_proxy_flag_blocks_visit(mock_get):
+    _mock_geo(mock_get, isp="Example Residential ISP", proxy=True)
+    response = _fingerprint_request()
+    assert response.json() == {"status": "ignored", "message": "Bot or data center IP ignored"}
+    with sqlite3.connect(database.DB_FILE) as conn:
+        assert conn.execute("SELECT * FROM visitors").fetchall() == []
+
+
+@patch("httpx.AsyncClient.get")
+def test_geolocation_requests_hosting_and_proxy_fields(mock_get):
+    _mock_geo(mock_get)
+    response = _fingerprint_request()
+    assert response.json() == {"status": "success"}
+    fields = mock_get.call_args.kwargs["params"]["fields"].split(",")
+    assert "hosting" in fields
+    assert "proxy" in fields
+
+
+@patch("httpx.AsyncClient.get")
+def test_mobile_alone_is_not_a_proxy_signal(mock_get):
+    _mock_geo(mock_get, isp="Mobile Carrier", mobile=True)
+    response = _fingerprint_request()
+    assert response.json() == {"status": "success"}
+    with sqlite3.connect(database.DB_FILE) as conn:
+        assert len(conn.execute("SELECT * FROM visitors").fetchall()) == 1
+
+
+def test_data_center_keyword_fallback_catches_ace():
+    geo_data = {
+        "city": "Puteaux",
+        "isp": "Ace Data Centers II",
+        "org": "Metronet",
+        "as": "AS3257 GTT Communications Inc.",
+    }
+    assert services.get_network_block_reason(geo_data) == "hosting_provider"
+    assert services.get_network_block_reason(
+        {"city": "Paris", "isp": "Free SAS", "org": "Free SAS", "as": "AS12322"}
+    ) is None
+
+
+def test_fingerprint_requires_ips_countries_and_prefixes():
+    countries = [f"Country {i}" for i in range(10)]
+    enough = [("45.77.1.1", "Country 1")] * 20
+    assert not services.fingerprint_is_rotating(enough)
+    distinct_ips_same_prefix = [
+        (f"45.77.1.{i + 1}", countries[i % 10]) for i in range(20)
+    ]
+    assert not services.fingerprint_is_rotating(distinct_ips_same_prefix)
+    distributed = [
+        (f"45.{i + 1}.1.1", countries[i % 10]) for i in range(20)
+    ]
+    assert services.fingerprint_is_rotating(distributed)
+    assert services.network_prefix("2001:db8:1:2::1") == "2001:db8:1:2::/64"
+    assert services.make_visit_fingerprint(None, 1920, 1080, "en-US", "/") is None
+
+
+@patch("httpx.AsyncClient.get")
+def test_fingerprint_cluster_is_evidence_only_not_auto_blocked(mock_get):
+    fingerprint_hash = _seed_fingerprint_rows()
+    _mock_geo(mock_get)
+
+    response = _fingerprint_request()
+
+    assert response.json() == {"status": "success"}
+    with sqlite3.connect(database.DB_FILE) as conn:
+        assert conn.execute("SELECT count(*) FROM visitors").fetchone()[0] == 20
+        assert conn.execute("SELECT count(*) FROM blocked_fingerprints").fetchone()[0] == 0
+
+
+@patch("httpx.AsyncClient.get")
+def test_fingerprint_evidence_older_than_window_is_not_counted(mock_get):
+    _seed_fingerprint_rows(count=19, days_ago=15)
+    _mock_geo(mock_get)
+
+    response = _fingerprint_request()
+
+    assert response.json() == {"status": "success"}
+    with sqlite3.connect(database.DB_FILE) as conn:
+        assert conn.execute("SELECT count(*) FROM visitors").fetchone()[0] == 20
+        assert conn.execute("SELECT count(*) FROM blocked_fingerprints").fetchone()[0] == 0
+
+
+@patch("httpx.AsyncClient.get")
+def test_legacy_fingerprint_blocklist_does_not_block(mock_get):
+    fingerprint_hash = services.make_visit_fingerprint(
+        CHROME_146_UA, 1920, 1080, "en-US", "/"
+    )
+    now = datetime.datetime.now(datetime.timezone.utc)
+    with sqlite3.connect(database.DB_FILE) as conn:
+        conn.execute(
+            """
+            INSERT INTO blocked_fingerprints
+                (fingerprint_hash, reason, first_blocked_at, last_seen_at, expires_at)
+            VALUES (?, 'fingerprint_rotation', ?, ?, ?)
+            """,
+            (
+                fingerprint_hash,
+                now,
+                now,
+                now + datetime.timedelta(days=30),
+            ),
+        )
+        conn.commit()
+    _mock_geo(mock_get)
+
+    response = _fingerprint_request()
+
+    assert response.json() == {"status": "success"}
+    assert mock_get.call_count == 1
+
+
+@patch("httpx.AsyncClient.get")
+def test_allowlist_bypasses_only_network_flag(mock_get, monkeypatch):
+    monkeypatch.setenv("VISITOR_ALLOWLIST_NETWORKS", "45.77.99.0/24")
+    _mock_geo(mock_get, hosting=True, isp="Ace Data Centers II")
+
+    response = _fingerprint_request()
+
+    assert response.json() == {"status": "success"}
+    with sqlite3.connect(database.DB_FILE) as conn:
+        assert len(conn.execute("SELECT * FROM visitors").fetchall()) == 1
+
+
+@patch("httpx.AsyncClient.get")
+def test_client_ip_uses_trusted_rightmost_xff_hop(mock_get, monkeypatch):
+    monkeypatch.delenv("TRUSTED_PROXY_HOPS", raising=False)
+    _mock_geo(mock_get)
+    response = client.get(
+        "/api/track",
+        headers={
+            "X-Forwarded-For": "205.169.39.18, 8.8.8.8",
+            "CF-Connecting-IP": "205.169.39.18",
+            "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)",
+        },
+    )
+    assert response.json() == {"status": "success"}
+    assert mock_get.call_count == 1
+
+
+def test_direct_connection_ignores_forwarded_headers(monkeypatch):
+    monkeypatch.setenv("TRUSTED_PROXY_HOPS", "0")
+    response = client.get(
+        "/api/track",
+        headers={
+            "X-Forwarded-For": "8.8.8.8",
+            "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)",
+        },
+    )
+    assert response.json() == {"status": "ignored", "message": "Local IP ignored"}

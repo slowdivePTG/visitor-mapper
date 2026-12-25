@@ -4,10 +4,27 @@ from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 
 from database import get_db_connection, execute as db_execute
-from services import get_client_ip, fetch_geolocation, is_filtered_ip, is_bot_ip, is_bot_ua, is_bot_webdriver, is_local_origin
+from services import (
+    fetch_geolocation,
+    get_client_ip,
+    get_network_block_reason,
+    is_bot_ua,
+    is_bot_webdriver,
+    is_filtered_ip,
+    is_local_origin,
+    is_visitor_allowlisted,
+    make_visit_fingerprint,
+)
 from map_render import generate_globe_map
 
 router = APIRouter()
+
+BLOCKED_MESSAGE = "Bot or data center IP ignored"
+
+
+def _blocked_response():
+    return JSONResponse({"status": "ignored", "message": BLOCKED_MESSAGE})
+
 
 # 3. The Tracking Endpoint
 @router.get("/api/track")
@@ -37,19 +54,38 @@ async def track_visitor(request: Request):
         if is_bot_ua(user_agent):
             return JSONResponse({"status": "ignored", "message": "Bot User-Agent ignored"})
 
+        page_url = request.query_params.get("path", "")
+        language = request.query_params.get("lang", "")
+        try:
+            screen_width = int(request.query_params.get("sw"))
+        except (TypeError, ValueError):
+            screen_width = None
+        try:
+            screen_height = int(request.query_params.get("sh"))
+        except (TypeError, ValueError):
+            screen_height = None
+
+        fingerprint_hash = make_visit_fingerprint(
+            user_agent, screen_width, screen_height, language, page_url
+        )
+
         # Fetch geolocation data using the service function
         geo_data = await fetch_geolocation(ip_address)
 
         # Only store if the API successfully found the location
         if geo_data.get("status") == "success":
-            # Filter out known bots and data centers
-            if is_bot_ip(geo_data):
-                return JSONResponse({"status": "ignored", "message": "Bot or data center IP ignored"})
+            # An explicit visitor allowlist may opt out of only this network
+            # check (for example, the owner's own VPN).
+            if (
+                get_network_block_reason(geo_data) is not None
+                and not is_visitor_allowlisted(ip_address)
+            ):
+                return _blocked_response()
 
             conn = get_db_connection()
             try:
                 cursor = conn.cursor()
-                
+
                 # Check if this IP was already tracked in the last 6 hours
                 db_execute(cursor, """
                     SELECT id FROM visitors 
@@ -63,23 +99,14 @@ async def track_visitor(request: Request):
 
                 # Collect additional browser/client signals
                 referrer = request.headers.get("referer", "") or request.query_params.get("ref", "")
-                page_url = request.query_params.get("path", "")
-                language = request.query_params.get("lang", "")
-                try:
-                    screen_width = int(request.query_params.get("sw"))
-                except (TypeError, ValueError):
-                    screen_width = None
-                try:
-                    screen_height = int(request.query_params.get("sh"))
-                except (TypeError, ValueError):
-                    screen_height = None
 
                 # If not tracked recently, insert them!
                 db_execute(cursor, """
                     INSERT INTO visitors
                         (ip_address, latitude, longitude, city, country, timestamp,
-                         user_agent, referrer, webdriver, screen_width, screen_height, language, page_url)
-                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                         user_agent, referrer, webdriver, screen_width, screen_height,
+                         language, page_url, fingerprint_hash)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                 """, (
                     ip_address,
                     geo_data.get("lat"),
@@ -94,6 +121,7 @@ async def track_visitor(request: Request):
                     screen_height,
                     language or None,
                     page_url or None,
+                    fingerprint_hash,
                 ))
                 conn.commit()
             finally:
