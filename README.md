@@ -28,7 +28,7 @@ To make the map permanent without paying for a persistent cloud disk, the databa
 
 `/api/track` applies the following rules before inserting a visitor:
 
-1. The client IP must come from a trusted proxy hop (`TRUSTED_PROXY_HOPS`, default `1`; set `0` for a direct connection). Only the address appended by the trusted proxy is used, not a caller-supplied leftmost `X-Forwarded-For` value.
+1. The client IP comes from the Cloudflare `CF-Connecting-IP` header, falling back to the first `X-Forwarded-For` entry and then the socket address.
 2. Existing local-preview, filtered-CIDR, webdriver and bot-User-Agent rules apply first.
 3. ip-api's `hosting` or `proxy` flags reject datacenter/VPN/proxy exits. The provider-keyword fallback is kept for responses without flags; `mobile` alone is not a block signal.
 4. A SHA-256 fingerprint of `(User-Agent, screen size, language, path)` is recorded for analysis, but **not used to block automatically**: the values are common enough to produce false positives. A fingerprint seen from at least 20 distinct IPs, 10 countries and 15 distinct IPv4 /24 (IPv6 /64) prefixes in a rolling 14-day window is review evidence only. Incomplete fingerprints are ignored.

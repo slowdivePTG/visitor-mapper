@@ -8,7 +8,6 @@ from fastapi import Request
 
 FILTERED_IP_NETWORKS_ENV = "FILTERED_IP_NETWORKS"
 VISITOR_ALLOWLIST_NETWORKS_ENV = "VISITOR_ALLOWLIST_NETWORKS"
-TRUSTED_PROXY_HOPS_ENV = "TRUSTED_PROXY_HOPS"
 
 BUILT_IN_FILTERED_IP_NETWORKS = [
     ipaddress.ip_network("205.169.39.0/24"),
@@ -288,25 +287,20 @@ def is_local_origin(request: Request) -> bool:
     return False
 
 def get_client_ip(request: Request) -> str:
-    """Extract the client IP without trusting caller-supplied header hops.
+    """Extract the visitor address from the deployment's proxy headers.
 
-    Production runs behind a fixed number of reverse proxies. Read the address
-    that the outermost trusted proxy appended (from the right), not the
-    leftmost X-Forwarded-For value, which a caller can invent. Set
-    TRUSTED_PROXY_HOPS=0 when the app is reached directly.
+    Production is served through Cloudflare and Render. Cloudflare puts the
+    connecting visitor in CF-Connecting-IP. The X-Forwarded-For fallback uses
+    the original-client-first ordering (Render appends proxy hops after it).
     """
-    try:
-        trusted_hops = int(os.getenv(TRUSTED_PROXY_HOPS_ENV, "1"))
-    except ValueError:
-        trusted_hops = 1
+    cloudflare_ip = request.headers.get("cf-connecting-ip", "").strip()
+    if cloudflare_ip:
+        return cloudflare_ip
 
-    if trusted_hops > 0:
-        forwarded_for = request.headers.get("x-forwarded-for", "")
-        forwarded = [part.strip() for part in forwarded_for.split(",") if part.strip()]
-        if forwarded:
-            if len(forwarded) < trusted_hops:
-                return ""
-            return forwarded[-trusted_hops]
+    forwarded_for = request.headers.get("x-forwarded-for", "")
+    forwarded = [part.strip() for part in forwarded_for.split(",") if part.strip()]
+    if forwarded:
+        return forwarded[0]
 
     return request.client.host if request.client else "127.0.0.1"
 

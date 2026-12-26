@@ -564,14 +564,13 @@ def test_allowlist_bypasses_only_network_flag(mock_get, monkeypatch):
 
 
 @patch("httpx.AsyncClient.get")
-def test_client_ip_uses_trusted_rightmost_xff_hop(mock_get, monkeypatch):
-    monkeypatch.delenv("TRUSTED_PROXY_HOPS", raising=False)
+def test_client_ip_prefers_cloudflare_connecting_ip(mock_get):
     _mock_geo(mock_get)
     response = client.get(
         "/api/track",
         headers={
-            "X-Forwarded-For": "205.169.39.18, 8.8.8.8",
-            "CF-Connecting-IP": "205.169.39.18",
+            "X-Forwarded-For": "205.169.39.18",
+            "CF-Connecting-IP": "8.8.8.8",
             "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)",
         },
     )
@@ -579,13 +578,15 @@ def test_client_ip_uses_trusted_rightmost_xff_hop(mock_get, monkeypatch):
     assert mock_get.call_count == 1
 
 
-def test_direct_connection_ignores_forwarded_headers(monkeypatch):
-    monkeypatch.setenv("TRUSTED_PROXY_HOPS", "0")
+@patch("httpx.AsyncClient.get")
+def test_client_ip_uses_leftmost_xff_without_cloudflare_header(mock_get):
+    _mock_geo(mock_get)
     response = client.get(
         "/api/track",
         headers={
-            "X-Forwarded-For": "8.8.8.8",
+            "X-Forwarded-For": "8.8.8.8, 205.169.39.18",
             "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)",
         },
     )
-    assert response.json() == {"status": "ignored", "message": "Local IP ignored"}
+    assert response.json() == {"status": "success"}
+    assert mock_get.call_count == 1
