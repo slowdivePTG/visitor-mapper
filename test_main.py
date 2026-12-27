@@ -482,23 +482,29 @@ def test_data_center_keyword_fallback_catches_ace():
 
 def test_fingerprint_requires_ips_countries_and_prefixes():
     countries = [f"Country {i}" for i in range(10)]
-    enough = [("45.77.1.1", "Country 1")] * 20
+    enough = [("45.77.1.1", "Country 1")] * 35
     assert not services.fingerprint_is_rotating(enough)
     distinct_ips_same_prefix = [
-        (f"45.77.1.{i + 1}", countries[i % 10]) for i in range(20)
+        (f"45.77.1.{i + 1}", countries[i % 10]) for i in range(35)
     ]
     assert not services.fingerprint_is_rotating(distinct_ips_same_prefix)
     distributed = [
-        (f"45.{i + 1}.1.1", countries[i % 10]) for i in range(20)
+        (f"45.{i + 1}.1.1", countries[i % 10]) for i in range(34)
     ]
+    assert not services.fingerprint_is_rotating(distributed)
+    distributed.append(("45.35.1.1", "Country 9"))
     assert services.fingerprint_is_rotating(distributed)
+    too_few_countries = [
+        (f"45.{i + 1}.1.1", "One Country") for i in range(35)
+    ]
+    assert not services.fingerprint_is_rotating(too_few_countries)
     assert services.network_prefix("2001:db8:1:2::1") == "2001:db8:1:2::/64"
     assert services.make_visit_fingerprint(None, 1920, 1080, "en-US", "/") is None
 
 
 @patch("httpx.AsyncClient.get")
-def test_fingerprint_cluster_is_evidence_only_not_auto_blocked(mock_get):
-    fingerprint_hash = _seed_fingerprint_rows()
+def test_fingerprint_cluster_below_new_threshold_is_not_blocked(mock_get):
+    _seed_fingerprint_rows(count=19)
     _mock_geo(mock_get)
 
     response = _fingerprint_request()
@@ -507,23 +513,44 @@ def test_fingerprint_cluster_is_evidence_only_not_auto_blocked(mock_get):
     with sqlite3.connect(database.DB_FILE) as conn:
         assert conn.execute("SELECT count(*) FROM visitors").fetchone()[0] == 20
         assert conn.execute("SELECT count(*) FROM blocked_fingerprints").fetchone()[0] == 0
+
+
+@patch("httpx.AsyncClient.get")
+def test_fingerprint_cluster_at_new_threshold_is_quarantined(mock_get):
+    fingerprint_hash = _seed_fingerprint_rows(count=34)
+    _mock_geo(mock_get)
+
+    response = _fingerprint_request()
+
+    assert response.json() == {"status": "ignored", "message": "Bot or data center IP ignored"}
+    with sqlite3.connect(database.DB_FILE) as conn:
+        assert conn.execute("SELECT * FROM visitors").fetchall() == []
+        blocked = conn.execute(
+            "SELECT fingerprint_hash, reason FROM blocked_fingerprints"
+        ).fetchall()
+        assert blocked == [(fingerprint_hash, "fingerprint_rotation")]
+
+    calls = mock_get.call_count
+    response = _fingerprint_request()
+    assert response.json() == {"status": "ignored", "message": "Bot or data center IP ignored"}
+    assert mock_get.call_count == calls
 
 
 @patch("httpx.AsyncClient.get")
 def test_fingerprint_evidence_older_than_window_is_not_counted(mock_get):
-    _seed_fingerprint_rows(count=19, days_ago=15)
+    _seed_fingerprint_rows(count=34, days_ago=31)
     _mock_geo(mock_get)
 
     response = _fingerprint_request()
 
     assert response.json() == {"status": "success"}
     with sqlite3.connect(database.DB_FILE) as conn:
-        assert conn.execute("SELECT count(*) FROM visitors").fetchone()[0] == 20
+        assert conn.execute("SELECT count(*) FROM visitors").fetchone()[0] == 35
         assert conn.execute("SELECT count(*) FROM blocked_fingerprints").fetchone()[0] == 0
 
 
 @patch("httpx.AsyncClient.get")
-def test_legacy_fingerprint_blocklist_does_not_block(mock_get):
+def test_active_fingerprint_blocklist_blocks_before_geolocation(mock_get):
     fingerprint_hash = services.make_visit_fingerprint(
         CHROME_146_UA, 1920, 1080, "en-US", "/"
     )
@@ -547,8 +574,8 @@ def test_legacy_fingerprint_blocklist_does_not_block(mock_get):
 
     response = _fingerprint_request()
 
-    assert response.json() == {"status": "success"}
-    assert mock_get.call_count == 1
+    assert response.json() == {"status": "ignored", "message": "Bot or data center IP ignored"}
+    assert mock_get.call_count == 0
 
 
 @patch("httpx.AsyncClient.get")

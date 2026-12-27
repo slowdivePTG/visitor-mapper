@@ -5,7 +5,10 @@ from fastapi.responses import HTMLResponse, JSONResponse
 
 from database import get_db_connection, execute as db_execute
 from services import (
+    FINGERPRINT_BLOCK_DAYS,
+    FINGERPRINT_WINDOW_DAYS,
     fetch_geolocation,
+    fingerprint_is_rotating,
     get_client_ip,
     get_network_block_reason,
     is_bot_ua,
@@ -22,8 +25,27 @@ router = APIRouter()
 BLOCKED_MESSAGE = "Bot or data center IP ignored"
 
 
+def _as_utc(value):
+    """Normalize timestamps returned as datetimes or SQLite text to UTC."""
+    if isinstance(value, str):
+        try:
+            value = datetime.datetime.fromisoformat(value.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+    if not isinstance(value, datetime.datetime):
+        return None
+    if value.tzinfo is None:
+        return value.replace(tzinfo=datetime.timezone.utc)
+    return value.astimezone(datetime.timezone.utc)
+
+
 def _blocked_response():
     return JSONResponse({"status": "ignored", "message": BLOCKED_MESSAGE})
+
+
+def _block_is_active(expires_at, now):
+    expires_at = _as_utc(expires_at)
+    return expires_at is not None and expires_at > now
 
 
 # 3. The Tracking Endpoint
@@ -68,6 +90,35 @@ async def track_visitor(request: Request):
         fingerprint_hash = make_visit_fingerprint(
             user_agent, screen_width, screen_height, language, page_url
         )
+        now = datetime.datetime.now(datetime.timezone.utc)
+        block_expires = now + datetime.timedelta(days=FINGERPRINT_BLOCK_DAYS)
+
+        # A quarantined browser identity is rejected before spending an
+        # ip-api request on yet another proxy exit.
+        if fingerprint_hash:
+            conn = get_db_connection()
+            try:
+                cursor = conn.cursor()
+                db_execute(
+                    cursor,
+                    "SELECT expires_at FROM blocked_fingerprints WHERE fingerprint_hash = %s",
+                    (fingerprint_hash,),
+                )
+                row = cursor.fetchone()
+                if row and _block_is_active(row[0], now):
+                    db_execute(
+                        cursor,
+                        """
+                        UPDATE blocked_fingerprints
+                        SET last_seen_at = %s, expires_at = %s
+                        WHERE fingerprint_hash = %s
+                        """,
+                        (now, block_expires, fingerprint_hash),
+                    )
+                    conn.commit()
+                    return _blocked_response()
+            finally:
+                conn.close()
 
         # Fetch geolocation data using the service function
         geo_data = await fetch_geolocation(ip_address)
@@ -85,6 +136,56 @@ async def track_visitor(request: Request):
             conn = get_db_connection()
             try:
                 cursor = conn.cursor()
+
+                # High-confidence rotating fingerprint quarantine. The window
+                # and minimum distinct-network counts are intentionally raised
+                # above the common-config false-positive regime.
+                if fingerprint_hash:
+                    cutoff = now - datetime.timedelta(days=FINGERPRINT_WINDOW_DAYS)
+                    db_execute(
+                        cursor,
+                        """
+                        SELECT ip_address, country, timestamp
+                        FROM visitors
+                        WHERE fingerprint_hash = %s
+                        """,
+                        (fingerprint_hash,),
+                    )
+                    observations = []
+                    for observed_ip, observed_country, observed_at in cursor.fetchall():
+                        observed_at = _as_utc(observed_at)
+                        if observed_at and cutoff <= observed_at <= now:
+                            observations.append((observed_ip, observed_country))
+                    observations.append((ip_address, geo_data.get("country")))
+
+                    if fingerprint_is_rotating(observations):
+                        db_execute(
+                            cursor,
+                            """
+                            INSERT INTO blocked_fingerprints
+                                (fingerprint_hash, reason, first_blocked_at,
+                                 last_seen_at, expires_at)
+                            VALUES (%s, %s, %s, %s, %s)
+                            ON CONFLICT (fingerprint_hash) DO UPDATE SET
+                                reason = EXCLUDED.reason,
+                                last_seen_at = EXCLUDED.last_seen_at,
+                                expires_at = EXCLUDED.expires_at
+                            """,
+                            (
+                                fingerprint_hash,
+                                "fingerprint_rotation",
+                                now,
+                                now,
+                                block_expires,
+                            ),
+                        )
+                        db_execute(
+                            cursor,
+                            "DELETE FROM visitors WHERE fingerprint_hash = %s",
+                            (fingerprint_hash,),
+                        )
+                        conn.commit()
+                        return _blocked_response()
 
                 # Check if this IP was already tracked in the last 6 hours
                 db_execute(cursor, """

@@ -31,11 +31,11 @@ To make the map permanent without paying for a persistent cloud disk, the databa
 1. The client IP comes from the Cloudflare `CF-Connecting-IP` header, falling back to the first `X-Forwarded-For` entry and then the socket address.
 2. Existing local-preview, filtered-CIDR, webdriver and bot-User-Agent rules apply first.
 3. ip-api's `hosting` or `proxy` flags reject datacenter/VPN/proxy exits. The provider-keyword fallback is kept for responses without flags; `mobile` alone is not a block signal.
-4. A SHA-256 fingerprint of `(User-Agent, screen size, language, path)` is recorded for analysis, but **not used to block automatically**: the values are common enough to produce false positives. A fingerprint seen from at least 20 distinct IPs, 10 countries and 15 distinct IPv4 /24 (IPv6 /64) prefixes in a rolling 14-day window is review evidence only. Incomplete fingerprints are ignored.
+4. A SHA-256 fingerprint of `(User-Agent, screen size, language, path)` is quarantined when it is seen from at least **35 distinct IPs, 10 countries and 30 distinct IPv4 /24 (IPv6 /64) prefixes in a rolling 30-day window**. This higher threshold is reserved for high-confidence proxy-fleet rotation; a common browser configuration alone never blocks. A quarantine lasts 30 days after the last hit and removes earlier visits with that fingerprint from `visitors`. Incomplete fingerprints are ignored.
 
 `VISITOR_ALLOWLIST_NETWORKS` accepts comma-separated CIDRs that bypass only step 3 (for example, your own VPN); the other early rules still apply. `FILTERED_IP_NETWORKS` remains an unconditional early filter.
 
-Suspicious fingerprint clusters are evidence for manual review, not an automatic block. While pending they are held in `visitor_review_queue` with status `pending`, outside `visitors` and `/map`; they are not deleted until explicitly decided. See `review/pending_fingerprint_summary.md` for the current review batch.
+`visitor_review_queue` remains available for examining a fingerprint cluster before a decision; it is not required for the automatic high-confidence quarantine.
 
 Run an audit of historical rows (no changes are made without `--apply`):
 

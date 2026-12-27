@@ -66,13 +66,15 @@ BOT_UA_SUBSTRINGS = [
 ]
 
 # A browser identity is quarantined only after it is seen rotating through a
-# large number of independent networks. A single visit (or several visits from
+# large number of independent networks. These thresholds sit far above the
+# biggest non-suspicious fingerprint cluster in the historical data, while
+# still catching recurring proxy fleets. A single visit (or several visits from
 # an office/campus network) must never be enough.
-FINGERPRINT_WINDOW_DAYS = 14
+FINGERPRINT_WINDOW_DAYS = 30
 FINGERPRINT_BLOCK_DAYS = 30
-FINGERPRINT_MIN_IPS = 20
+FINGERPRINT_MIN_IPS = 35
 FINGERPRINT_MIN_COUNTRIES = 10
-FINGERPRINT_MIN_PREFIXES = 15
+FINGERPRINT_MIN_PREFIXES = 30
 
 
 def is_bot_ua(user_agent: str) -> bool:
