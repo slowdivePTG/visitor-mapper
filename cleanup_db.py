@@ -8,7 +8,12 @@ from collections import Counter
 from dotenv import load_dotenv
 
 import database
-from database import execute as db_execute, executemany as db_executemany, get_db_connection
+from database import (
+    execute as db_execute,
+    executemany as db_executemany,
+    get_db_connection,
+    record_quarantined_visit,
+)
 from services import get_network_block_reason
 
 # Load environment variables from .env if present
@@ -53,7 +58,7 @@ def _lookup_networks_batch(client, ip_addresses):
 
 
 def clean_bots(apply=False, backup_path=None):
-    """Delete only visits with explicit hosting/proxy network evidence.
+    """Move legacy visits with explicit hosting/proxy evidence to quarantine.
 
     Fingerprint clusters are a review signal, not proof: inspect the
     ``visitor_review_queue`` table instead of deleting automatically.
@@ -63,7 +68,12 @@ def clean_bots(apply=False, backup_path=None):
     conn = get_db_connection()
     try:
         cursor = conn.cursor()
-        cursor.execute("SELECT id, ip_address FROM visitors")
+        cursor.execute("""
+            SELECT id, ip_address, latitude, longitude, city, country, timestamp,
+                   user_agent, referrer, webdriver, screen_width, screen_height,
+                   language, page_url, fingerprint_hash
+            FROM visitors
+        """)
         records = cursor.fetchall()
         if not records:
             print("No records found in the database.")
@@ -114,9 +124,31 @@ def clean_bots(apply=False, backup_path=None):
                 )
             print(f"Wrote full pre-cleanup backup to {backup_path}")
 
+        for row in records:
+            if row[0] not in network_ids:
+                continue
+            record_quarantined_visit(
+                cursor,
+                ip_address=row[1],
+                reason=reasons_by_ip[row[1]],
+                seen_at=row[6],
+                city=row[4],
+                country=row[5],
+                latitude=row[2],
+                longitude=row[3],
+                user_agent=row[7],
+                referrer=row[8],
+                webdriver=row[9],
+                screen_width=row[10],
+                screen_height=row[11],
+                language=row[12],
+                page_url=row[13],
+                fingerprint_hash=row[14],
+                evidence=json.dumps({"rule": reasons_by_ip[row[1]]}),
+            )
         db_executemany(cursor, "DELETE FROM visitors WHERE id = %s", [(i,) for i in ids_to_delete])
         conn.commit()
-        print(f"Removed {len(ids_to_delete)} rows.")
+        print(f"Moved {len(ids_to_delete)} rows from visitors to quarantined_visits.")
 
     except Exception as e:
         print(f"Error during cleanup: {e}")

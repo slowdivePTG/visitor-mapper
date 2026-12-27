@@ -37,6 +37,23 @@ To make the map permanent without paying for a persistent cloud disk, the databa
 
 `visitor_review_queue` remains available for examining a fingerprint cluster before a decision; it is not required for the automatic high-confidence quarantine.
 
+### Quarantine log
+
+Blocked visits are not dropped silently. They are written to `quarantined_visits` (and never to `visitors`, so they do not appear on `/map`):
+
+- network blocks (`hosting`, `proxy`, `hosting_provider`) store the geo/ASN data and flags;
+- a newly quarantined fingerprint moves all of its previous `visitors` rows plus the triggering request into the log;
+- later hits on `blocked_fingerprints` add a lightweight log entry and reuse any geo information already learned for that fingerprint.
+
+Rows are aggregated per **UTC day + IP + reason**; repeated hits increment `hit_count` and update `last_seen_at`. Use `day`, `reason`, `country`, `isp`, and `fingerprint_hash` for statistics, for example:
+
+```sql
+SELECT day, reason, count(*), sum(hit_count)
+FROM quarantined_visits
+GROUP BY day, reason
+ORDER BY day DESC;
+```
+
 Run an audit of historical rows (no changes are made without `--apply`):
 
 ```bash
@@ -45,7 +62,7 @@ python cleanup_db.py --apply --backup /tmp/visitors-before-cleanup.json
 python generate_archival_map.py --live
 ```
 
-`cleanup_db.py --apply` now deletes only rows with explicit hosting/proxy network evidence; a fingerprint match alone is left for review.
+`cleanup_db.py --apply` moves only rows with explicit hosting/proxy network evidence from `visitors` into `quarantined_visits`; a fingerprint match alone is left for review.
 
 ## Prerequisites
 

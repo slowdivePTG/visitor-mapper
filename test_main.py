@@ -21,6 +21,7 @@ def setup_teardown_db():
     with sqlite3.connect(database.DB_FILE) as conn:
         conn.execute("DELETE FROM visitors")
         conn.execute("DELETE FROM blocked_fingerprints")
+        conn.execute("DELETE FROM quarantined_visits")
         conn.commit()
     yield
 
@@ -437,6 +438,15 @@ def test_hosting_flag_blocks_ace_data_centers(mock_get):
     assert response.json() == {"status": "ignored", "message": "Bot or data center IP ignored"}
     with sqlite3.connect(database.DB_FILE) as conn:
         assert conn.execute("SELECT * FROM visitors").fetchall() == []
+        quarantined = conn.execute(
+            """
+            SELECT reason, city, country, isp, hosting, proxy, hit_count
+            FROM quarantined_visits
+            """
+        ).fetchall()
+        assert quarantined == [
+            ("hosting", "Puteaux", "France", "Ace Data Centers II", 1, 0, 1)
+        ]
 
 
 @patch("httpx.AsyncClient.get")
@@ -446,6 +456,24 @@ def test_proxy_flag_blocks_visit(mock_get):
     assert response.json() == {"status": "ignored", "message": "Bot or data center IP ignored"}
     with sqlite3.connect(database.DB_FILE) as conn:
         assert conn.execute("SELECT * FROM visitors").fetchall() == []
+        quarantined = conn.execute(
+            "SELECT reason, isp, proxy, hosting FROM quarantined_visits"
+        ).fetchall()
+        assert quarantined == [("proxy", "Example Residential ISP", 1, 0)]
+
+
+@patch("httpx.AsyncClient.get")
+def test_network_block_hits_aggregate_by_day_ip_and_reason(mock_get):
+    _mock_geo(mock_get, hosting=True, isp="Example Hosting")
+
+    assert _fingerprint_request().json()["status"] == "ignored"
+    assert _fingerprint_request().json()["status"] == "ignored"
+
+    with sqlite3.connect(database.DB_FILE) as conn:
+        rows = conn.execute(
+            "SELECT reason, ip_address, hit_count FROM quarantined_visits"
+        ).fetchall()
+        assert rows == [("hosting", "45.77.99.1", 2)]
 
 
 @patch("httpx.AsyncClient.get")
@@ -529,11 +557,23 @@ def test_fingerprint_cluster_at_new_threshold_is_quarantined(mock_get):
             "SELECT fingerprint_hash, reason FROM blocked_fingerprints"
         ).fetchall()
         assert blocked == [(fingerprint_hash, "fingerprint_rotation")]
+        quarantined = conn.execute(
+            """
+            SELECT count(*), sum(hit_count), min(reason), max(reason)
+            FROM quarantined_visits WHERE fingerprint_hash = ?
+            """,
+            (fingerprint_hash,),
+        ).fetchone()
+        assert quarantined == (35, 35, "fingerprint_rotation", "fingerprint_rotation")
 
     calls = mock_get.call_count
     response = _fingerprint_request()
     assert response.json() == {"status": "ignored", "message": "Bot or data center IP ignored"}
     assert mock_get.call_count == calls
+    with sqlite3.connect(database.DB_FILE) as conn:
+        assert conn.execute(
+            "SELECT sum(hit_count) FROM quarantined_visits"
+        ).fetchone()[0] == 36
 
 
 @patch("httpx.AsyncClient.get")
@@ -576,6 +616,11 @@ def test_active_fingerprint_blocklist_blocks_before_geolocation(mock_get):
 
     assert response.json() == {"status": "ignored", "message": "Bot or data center IP ignored"}
     assert mock_get.call_count == 0
+    with sqlite3.connect(database.DB_FILE) as conn:
+        quarantined = conn.execute(
+            "SELECT reason, fingerprint_hash, hit_count FROM quarantined_visits"
+        ).fetchall()
+        assert quarantined == [("fingerprint_rotation", fingerprint_hash, 1)]
 
 
 @patch("httpx.AsyncClient.get")

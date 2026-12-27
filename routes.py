@@ -1,14 +1,21 @@
 import datetime
+import json
 import psycopg2
 from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 
-from database import get_db_connection, execute as db_execute
+from database import (
+    execute as db_execute,
+    get_db_connection,
+    latest_quarantine_metadata,
+    record_quarantined_visit,
+)
 from services import (
     FINGERPRINT_BLOCK_DAYS,
     FINGERPRINT_WINDOW_DAYS,
     fetch_geolocation,
     fingerprint_is_rotating,
+    fingerprint_rotation_counts,
     get_client_ip,
     get_network_block_reason,
     is_bot_ua,
@@ -78,6 +85,10 @@ async def track_visitor(request: Request):
 
         page_url = request.query_params.get("path", "")
         language = request.query_params.get("lang", "")
+        referrer = request.headers.get("referer", "") or request.query_params.get("ref", "")
+        webdriver_flag = (
+            True if webdriver_val == "1" else (False if webdriver_val == "0" else None)
+        )
         try:
             screen_width = int(request.query_params.get("sw"))
         except (TypeError, ValueError):
@@ -106,6 +117,31 @@ async def track_visitor(request: Request):
                 )
                 row = cursor.fetchone()
                 if row and _block_is_active(row[0], now):
+                    metadata = latest_quarantine_metadata(cursor, fingerprint_hash)
+                    record_quarantined_visit(
+                        cursor,
+                        ip_address=ip_address,
+                        reason="fingerprint_rotation",
+                        seen_at=now,
+                        city=metadata.get("city"),
+                        country=metadata.get("country"),
+                        latitude=metadata.get("latitude"),
+                        longitude=metadata.get("longitude"),
+                        isp=metadata.get("isp"),
+                        org=metadata.get("org"),
+                        asn=metadata.get("asn"),
+                        hosting=metadata.get("hosting"),
+                        proxy=metadata.get("proxy"),
+                        user_agent=user_agent,
+                        referrer=referrer or None,
+                        webdriver=webdriver_flag,
+                        screen_width=screen_width,
+                        screen_height=screen_height,
+                        language=language or None,
+                        page_url=page_url or None,
+                        fingerprint_hash=fingerprint_hash,
+                        evidence=json.dumps({"rule": "blocked_fingerprints"}),
+                    )
                     db_execute(
                         cursor,
                         """
@@ -125,12 +161,46 @@ async def track_visitor(request: Request):
 
         # Only store if the API successfully found the location
         if geo_data.get("status") == "success":
+            network_reason = get_network_block_reason(geo_data)
             # An explicit visitor allowlist may opt out of only this network
             # check (for example, the owner's own VPN).
-            if (
-                get_network_block_reason(geo_data) is not None
-                and not is_visitor_allowlisted(ip_address)
-            ):
+            if network_reason is not None and not is_visitor_allowlisted(ip_address):
+                conn = get_db_connection()
+                try:
+                    cursor = conn.cursor()
+                    record_quarantined_visit(
+                        cursor,
+                        ip_address=ip_address,
+                        reason=network_reason,
+                        seen_at=now,
+                        city=geo_data.get("city"),
+                        country=geo_data.get("country"),
+                        latitude=geo_data.get("lat"),
+                        longitude=geo_data.get("lon"),
+                        isp=geo_data.get("isp"),
+                        org=geo_data.get("org"),
+                        asn=geo_data.get("as"),
+                        hosting=geo_data.get("hosting"),
+                        proxy=geo_data.get("proxy"),
+                        user_agent=user_agent,
+                        referrer=referrer or None,
+                        webdriver=webdriver_flag,
+                        screen_width=screen_width,
+                        screen_height=screen_height,
+                        language=language or None,
+                        page_url=page_url or None,
+                        fingerprint_hash=fingerprint_hash,
+                        evidence=json.dumps(
+                            {
+                                "hosting": geo_data.get("hosting"),
+                                "proxy": geo_data.get("proxy"),
+                                "mobile": geo_data.get("mobile"),
+                            }
+                        ),
+                    )
+                    conn.commit()
+                finally:
+                    conn.close()
                 return _blocked_response()
 
             conn = get_db_connection()
@@ -159,6 +229,71 @@ async def track_visitor(request: Request):
                     observations.append((ip_address, geo_data.get("country")))
 
                     if fingerprint_is_rotating(observations):
+                        stats = fingerprint_rotation_counts(observations)
+                        fingerprint_evidence = json.dumps(
+                            {
+                                "window_days": FINGERPRINT_WINDOW_DAYS,
+                                "distinct_ips": stats[0],
+                                "countries": stats[1],
+                                "prefixes": stats[2],
+                            }
+                        )
+                        record_quarantined_visit(
+                            cursor,
+                            ip_address=ip_address,
+                            reason="fingerprint_rotation",
+                            seen_at=now,
+                            city=geo_data.get("city"),
+                            country=geo_data.get("country"),
+                            latitude=geo_data.get("lat"),
+                            longitude=geo_data.get("lon"),
+                            isp=geo_data.get("isp"),
+                            org=geo_data.get("org"),
+                            asn=geo_data.get("as"),
+                            hosting=geo_data.get("hosting"),
+                            proxy=geo_data.get("proxy"),
+                            user_agent=user_agent,
+                            referrer=referrer or None,
+                            webdriver=webdriver_flag,
+                            screen_width=screen_width,
+                            screen_height=screen_height,
+                            language=language or None,
+                            page_url=page_url or None,
+                            fingerprint_hash=fingerprint_hash,
+                            evidence=fingerprint_evidence,
+                        )
+                        db_execute(
+                            cursor,
+                            """
+                            SELECT ip_address, latitude, longitude, city, country,
+                                   timestamp, user_agent, referrer, webdriver,
+                                   screen_width, screen_height, language,
+                                   page_url, fingerprint_hash
+                            FROM visitors
+                            WHERE fingerprint_hash = %s
+                            """,
+                            (fingerprint_hash,),
+                        )
+                        for old_row in cursor.fetchall():
+                            record_quarantined_visit(
+                                cursor,
+                                ip_address=old_row[0],
+                                reason="fingerprint_rotation",
+                                seen_at=old_row[5],
+                                city=old_row[3],
+                                country=old_row[4],
+                                latitude=old_row[1],
+                                longitude=old_row[2],
+                                user_agent=old_row[6],
+                                referrer=old_row[7],
+                                webdriver=old_row[8],
+                                screen_width=old_row[9],
+                                screen_height=old_row[10],
+                                language=old_row[11],
+                                page_url=old_row[12],
+                                fingerprint_hash=old_row[13],
+                                evidence=fingerprint_evidence,
+                            )
                         db_execute(
                             cursor,
                             """
@@ -198,9 +333,6 @@ async def track_visitor(request: Request):
                 if cursor.fetchone():
                     return JSONResponse({"status": "ignored", "message": "IP recently tracked"})
 
-                # Collect additional browser/client signals
-                referrer = request.headers.get("referer", "") or request.query_params.get("ref", "")
-
                 # If not tracked recently, insert them!
                 db_execute(cursor, """
                     INSERT INTO visitors
@@ -217,7 +349,7 @@ async def track_visitor(request: Request):
                     datetime.datetime.now(datetime.timezone.utc),
                     user_agent or None,
                     referrer or None,
-                    True if webdriver_val == "1" else (False if webdriver_val == "0" else None),
+                    webdriver_flag,
                     screen_width,
                     screen_height,
                     language or None,
