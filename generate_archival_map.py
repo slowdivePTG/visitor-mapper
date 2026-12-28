@@ -92,7 +92,7 @@ def print_quarantine_counts(counts):
         print(f"  {reason}: {hit_count} blocked visits ({log_rows} aggregated rows)")
 
 
-def fetch_live_records():
+def fetch_live_records(show_quarantine=False):
     """Query the Neon Postgres DB directly and return (records, path_to_dump)."""
     try:
         from dotenv import load_dotenv
@@ -116,12 +116,15 @@ def fetch_live_records():
             "FROM visitors ORDER BY timestamp DESC, id DESC"
         )
         rows = cursor.fetchall()
-        quarantine_counts = fetch_quarantine_counts(cursor)
+        quarantine_counts = (
+            fetch_quarantine_counts(cursor) if show_quarantine else None
+        )
     finally:
         conn.close()
 
     print(f"Fetched {len(rows)} records from the database.")
-    print_quarantine_counts(quarantine_counts)
+    if show_quarantine:
+        print_quarantine_counts(quarantine_counts)
 
     # Also dump to JSON for offline use
     dump = []
@@ -150,6 +153,11 @@ def main():
         help="Query the live Neon Postgres DB instead of a local JSON file",
     )
     parser.add_argument(
+        "--show-quarantine",
+        action="store_true",
+        help="With --live, print quarantined-visit counts by reason",
+    )
+    parser.add_argument(
         "--input",
         default=DEFAULT_INPUT,
         help=f"Path to the JSON dump (default: {DEFAULT_INPUT})",
@@ -166,7 +174,7 @@ def main():
     _get_land_skeleton()
 
     if args.live:
-        records, _ = fetch_live_records()
+        records, _ = fetch_live_records(show_quarantine=args.show_quarantine)
         label = "archival (live)"
     else:
         records = load_records(args.input)

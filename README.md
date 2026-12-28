@@ -54,7 +54,7 @@ GROUP BY day, reason
 ORDER BY day DESC;
 ```
 
-`uv run generate_archival_map.py --live` prints the quarantine totals by reason (`hit_count` and aggregated row count) before rebuilding the map.
+Use `uv run generate_archival_map.py --live --show-quarantine` to also print the quarantine totals by reason (`hit_count` and aggregated row count) before rebuilding the map. Without `--show-quarantine`, the output is unchanged.
 
 Run an audit of historical rows (no changes are made without `--apply`):
 
