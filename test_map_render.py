@@ -3,6 +3,7 @@ import json
 import numpy as np
 
 from map_render import _get_land_skeleton, generate_globe_map
+from generate_archival_map import print_quarantine_counts
 
 
 def _point_cloud(records):
@@ -64,3 +65,19 @@ def test_new_record_across_cell_boundary_does_not_move_a_city():
     assert oxford_points[0]["count"] == 3
     assert _city_counts(oxford_points[0]) == {"Oxford": 3}
     assert oxford_points[0] == points[_land_index(old[0], old[1])]
+
+
+def test_quarantine_counts_are_reported_by_reason(capsys):
+    print_quarantine_counts([
+        ("fingerprint_rotation", 34, 41),
+        ("hosting", 12, 20),
+    ])
+    output = capsys.readouterr().out
+    assert "61 blocked visits across 46 aggregated rows" in output
+    assert "fingerprint_rotation: 41 blocked visits (34 aggregated rows)" in output
+    assert "hosting: 20 blocked visits (12 aggregated rows)" in output
+
+
+def test_empty_quarantine_counts_are_reported(capsys):
+    print_quarantine_counts([])
+    assert "Quarantined visits excluded from this map: 0" in capsys.readouterr().out

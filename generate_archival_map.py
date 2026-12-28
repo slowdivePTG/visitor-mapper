@@ -63,6 +63,35 @@ def load_records(path):
     return records
 
 
+def fetch_quarantine_counts(cursor):
+    """Return per-reason quarantine totals: (reason, log rows, hit count)."""
+    cursor.execute(
+        """
+        SELECT reason, COUNT(*), COALESCE(SUM(hit_count), 0)
+        FROM quarantined_visits
+        GROUP BY reason
+        ORDER BY COALESCE(SUM(hit_count), 0) DESC, reason
+        """
+    )
+    return cursor.fetchall()
+
+
+def print_quarantine_counts(counts):
+    """Print how many blocked visits were excluded from the archival map."""
+    if not counts:
+        print("Quarantined visits excluded from this map: 0")
+        return
+
+    total_hits = sum(hit_count for _, _, hit_count in counts)
+    total_log_rows = sum(log_rows for _, log_rows, _ in counts)
+    print(
+        f"Quarantined visits excluded from this map: {total_hits} blocked visits "
+        f"across {total_log_rows} aggregated rows"
+    )
+    for reason, log_rows, hit_count in counts:
+        print(f"  {reason}: {hit_count} blocked visits ({log_rows} aggregated rows)")
+
+
 def fetch_live_records():
     """Query the Neon Postgres DB directly and return (records, path_to_dump)."""
     try:
@@ -87,10 +116,12 @@ def fetch_live_records():
             "FROM visitors ORDER BY timestamp DESC, id DESC"
         )
         rows = cursor.fetchall()
+        quarantine_counts = fetch_quarantine_counts(cursor)
     finally:
         conn.close()
 
     print(f"Fetched {len(rows)} records from the database.")
+    print_quarantine_counts(quarantine_counts)
 
     # Also dump to JSON for offline use
     dump = []
