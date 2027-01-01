@@ -19,7 +19,9 @@ The output file is committed to the repo and served by GitHub Pages as a static 
 import argparse
 import json
 import os
+import shutil
 import sys
+from datetime import datetime, timedelta, timezone
 
 # Ensure numpy / scipy / global-land-mask are available before importing
 try:
@@ -90,6 +92,67 @@ def print_quarantine_counts(counts):
     )
     for reason, log_rows, hit_count in counts:
         print(f"  {reason}: {hit_count} blocked visits ({log_rows} aggregated rows)")
+
+
+def print_country_visits(records, now=None):
+    """Print visits by country for the last and current UTC month.
+
+    Bars use the same `#` (last month) / `*` (this month) layout as the
+    citation histogram in citation_map/query.py.
+    """
+    now = now or datetime.now(timezone.utc)
+    this_month = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    last_month = (this_month - timedelta(days=1)).replace(day=1)
+
+    this_label = this_month.strftime("%Y-%m")
+    last_label = last_month.strftime("%Y-%m")
+
+    counts = {}
+    for _lat, _lon, _city, country, ts in records:
+        month = ts.strftime("%Y-%m") if isinstance(ts, datetime) else str(ts)[:7]
+        if month not in (last_label, this_label):
+            continue
+        name = (country or "Unknown").strip()
+        last, this = counts.get(name, (0, 0))
+        if month == this_label:
+            this += 1
+        else:
+            last += 1
+        counts[name] = (last, this)
+
+    rows = sorted(
+        ((name, last + this, this) for name, (last, this) in counts.items()),
+        key=lambda row: (-row[1], -row[2], row[0]),
+    )
+
+    print(f"\nVisits by country, last two months "
+          f"(# = {last_label}, * = {this_label}):")
+    if not rows:
+        print("  (none)")
+        return
+
+    term_width = shutil.get_terminal_size((100, 24)).columns
+    prefix_len = len("  ") + 4 + len(" | ")
+    total = sum(row[1] for row in rows)
+    this_total = sum(row[2] for row in rows)
+    last_total = total - this_total
+    max_total = max(row[1] for row in rows)
+    bar_width = max(10, min(40, term_width // 4))
+    # An integer number of marks per visit keeps markers / count an integer.
+    marks_per_visit = max(1, bar_width // max_total)
+    bar_width = max(bar_width, max_total * marks_per_visit)
+    label_max = max(20, term_width - prefix_len - bar_width - 1)
+    for country, count, this_count in rows:
+        last_count = count - this_count
+        bar = ('#' * (last_count * marks_per_visit)
+               + '*' * (this_count * marks_per_visit)).ljust(bar_width)
+        label = country
+        if len(label) > label_max:
+            label = label[:label_max - 3] + '...'
+        print(f"  {count:4d} | {bar} {label}")
+
+    print(f"  Total: {total} visit(s) across {len(rows)} countries "
+          f"({last_total} in {last_label}, {this_total} in {this_label}).")
 
 
 def fetch_live_records(show_quarantine=False):
@@ -179,6 +242,8 @@ def main():
     else:
         records = load_records(args.input)
         label = "archival"
+
+    print_country_visits(records)
 
     html = generate_globe_map(records, show_current=False)
 

@@ -3,7 +3,7 @@ import json
 import numpy as np
 
 from map_render import _get_land_skeleton, generate_globe_map
-from generate_archival_map import print_quarantine_counts
+from generate_archival_map import print_country_visits, print_quarantine_counts
 
 
 def _point_cloud(records):
@@ -81,3 +81,36 @@ def test_quarantine_counts_are_reported_by_reason(capsys):
 def test_empty_quarantine_counts_are_reported(capsys):
     print_quarantine_counts([])
     assert "Quarantined visits excluded from this map: 0" in capsys.readouterr().out
+
+
+def test_country_visits_histogram(capsys):
+    from datetime import datetime, timezone
+
+    records = [
+        (0, 0, "Chicago", "United States", "2026-11-10 00:00:00"),
+        (0, 0, "Chicago", "United States", "2026-12-10 00:00:00"),
+        (0, 0, "Paris", "France", "2026-12-11 00:00:00"),
+        (0, 0, "Paris", "France", "2026-12-12 00:00:00"),
+        (0, 0, "Rome", "Italy", "2026-10-01 00:00:00"),
+    ]
+
+    print_country_visits(records, now=datetime(2026, 12, 31, tzinfo=timezone.utc))
+    output = capsys.readouterr().out
+
+    assert "# = 2026-11, * = 2026-12" in output
+    lines = output.splitlines()
+    us = next(line for line in lines if line.endswith("United States"))
+    france = next(line for line in lines if line.endswith("France"))
+    assert us.startswith("     2 | ") and us.count("#") == us.count("*") > 0
+    assert france.startswith("     2 | ") and france.count("#") == 0 and france.count("*") > 0
+    assert "Italy" not in output
+    assert "Total: 4 visit(s) across 2 countries (1 in 2026-11, 3 in 2026-12)." in output
+
+
+def test_country_visits_histogram_when_empty(capsys):
+    from datetime import datetime, timezone
+
+    print_country_visits([], now=datetime(2026, 12, 31, tzinfo=timezone.utc))
+    output = capsys.readouterr().out
+    assert "# = 2026-11, * = 2026-12" in output
+    assert "  (none)" in output
